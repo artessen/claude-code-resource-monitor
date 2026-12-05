@@ -129,9 +129,13 @@ The band gives up detail before it gives up entries, in this order: graphs shrin
 
 ## resmon-float: the row under the model selector
 
+![resmon-float under the model selector](docs/float.png)
+
+*`resmon-float` in the Claude desktop app, on its row under the model selector.*
+
 `resmon-float` shows the same entries with the same settings, but without the band's frame. It has two placements, chosen under **⚙ → Placement**:
 
-- **Under the model row** (default): a full-width row of its own directly under the model selector (`Opus 5.5 Medium Auto` in the desktop app), the lowest row the app gives mods. The bar is right-aligned, ending at the row's right edge, and any hint the app shows on that row (such as `esc to interrupt`) stays at its left. The app draws buttons first on that row, so the **⚙** sits at the far left.
+- **Under the model row** (default): a full-width row of its own directly under the model selector (`Opus 5.5 Medium Auto` in the desktop app), the lowest row the app gives mods. The app lays that row out from the left and draws buttons first, so the **⚙** opens the row and the entries follow it.
 - **Floating above the message box**: one line floating just above the message box across the chat's width; open its settings with `/resmon-float`. The app ignores text size there, so this placement uses normal-size text, and a long message being typed can push the line out of view. **Background → Solid** paints a dark strip behind the line so chat text scrolling under it does not show through.
 
 Everything else (Order, Resources, Devices, Show, Disks, Separator, Refresh every, Graph length) works as described above. Text size applies to the row under the model row only. Its command is `/resmon-float`, with the same `on`, `off` and `reset` arguments, and its settings are kept separately from `resmon`'s.
@@ -141,7 +145,7 @@ Why not in the model row itself: the only spot a mod can draw in that row is the
 ## Limitations
 
 - In the desktop app a mod can only draw inside the chat column, so neither variant can span the whole window like an editor's status bar. The padding above and below the band belongs to the app's band frame.
-- `resmon-float` right-aligns its row by padding it with spaces, from an estimate of how many characters fit; at some window widths it may stop slightly short of the right edge.
+- `resmon-float`'s row under the model selector is left-aligned: the app ignores right alignment on that row.
 - The smallest text size is the smallest the app offers to mods.
 - Linux only; macOS and Windows have no `/proc`.
 - One NVIDIA GPU is shown (the first `nvidia-smi` reports). AMD and Intel GPUs are not read.
