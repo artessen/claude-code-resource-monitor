@@ -5,7 +5,7 @@
 export type Raw = {
   at: number
   platform: string
-  cpu?: { load: number; temp?: number }
+  cpu?: { load: number; temp?: number; cores?: number }
   mem?: { used: number; total: number }
   swap?: { used: number; total: number }
   gpu?: { name: string; util: number; temp?: number; vramUsed: number; vramTotal: number }

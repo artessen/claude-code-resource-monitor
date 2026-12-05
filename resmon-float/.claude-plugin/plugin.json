@@ -1,6 +1,6 @@
 {
   "name": "resmon-float",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Variant of resmon that draws the resource monitor on its own row under the model selector (or floating above the message box) instead of in a band above the prompt, with warning colours and a tool Claude can query (Linux; Windows and macOS experimental)",
   "author": {
     "name": "Arthur Hrast Essenfelder",

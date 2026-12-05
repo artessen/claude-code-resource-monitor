@@ -32,6 +32,14 @@ export type ResmonConfig = {
   diskWarn: number
   /** Add a note beside the next prompt when a warning starts or clears. */
   tellClaude: boolean
+  /** Size prefixes in the bar: auto (memory binary shown as G, disks and rates decimal), decimal, or binary (Ki, Mi, Gi). */
+  prefix: 'auto' | 'decimal' | 'binary'
+  /** Network rates in bits per second. */
+  netBits: boolean
+  /** Temperature unit in the bar. */
+  tempUnit: 'C' | 'F' | 'K'
+  /** CPU load over all cores (100% = every core busy); off, 100% per busy core. */
+  cpuNormalise: boolean
 }
 
 export type ResmonMetric = {

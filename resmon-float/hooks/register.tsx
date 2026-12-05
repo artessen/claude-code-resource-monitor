@@ -2,9 +2,10 @@ import { atom, read, update } from 'claude-code'
 import type { BoxProps, ButtonProps, ElementConstructor, EngineInterface, Register, RenderChildren, TextProps, Timer } from 'claude-code'
 
 import type { ResmonConfig, ResmonKind, ResmonMetric } from '../types'
-import { LEVEL_COLOR, report, warningKey, warningNote, warnings } from './report'
+import { LEVEL_COLOR, TEMP_DANGER, TEMP_WARN, report, warningKey, warningNote, warnings } from './report'
 import type { Level, Raw } from './report'
 import { FrameReader, lines, macArgv, toRaw, windowsArgv } from './sampler'
+import { cpuLoad, diskRate, diskSize, memSize, netRate, temp } from './units'
 import type { Frame } from './sampler'
 
 const PANE = 'resmon-float-settings'
@@ -32,10 +33,14 @@ const DEFAULTS: ResmonConfig = {
   memWarn: 90,
   diskWarn: 90,
   tellClaude: true,
+  prefix: 'auto',
+  netBits: false,
+  tempUnit: 'C',
+  cpuNormalise: true,
 }
 
 const cfgAtom = atom({ plugin: 'resmon-float', key: 'cfg' } as const, DEFAULTS, {
-  shape: 'cfg-3',
+  shape: 'cfg-4',
 })
 const metricsAtom = atom({ plugin: 'resmon-float', key: 'metrics' } as const, [])
 
@@ -61,16 +66,6 @@ const BARS = '▁▂▃▄▅▆▇█'
 
 // ---------- formatting ----------
 
-const fmtBytes = (b: number, digits = 1): string => {
-  const u = ['B', 'K', 'M', 'G', 'T']
-  let i = 0
-  while (b >= 1000 && i < u.length - 1) {
-    b /= 1000
-    i += 1
-  }
-  return `${b >= 100 || i === 0 ? Math.round(b) : b.toFixed(digits)}${u[i]}`
-}
-const fmtRate = (b: number) => (b < 1 ? '0' : fmtBytes(b, 0)).padStart(4)
 const spark = (h: number[], n: number) =>
   h
     .slice(-n)
@@ -254,7 +249,8 @@ async function collectLinux($: EngineInterface): Promise<Raw> {
     const dTot = prev.cpu ? total - prev.cpu.total : 0
     const load = dTot > 0 ? 1 - (idle - prev.cpu!.idle) / dTot : 0
     const t = facts.cpuTemp ? Number((await readOr($, facts.cpuTemp)).trim()) : NaN
-    raw.cpu = { load, temp: Number.isFinite(t) ? t / 1000 : undefined }
+    const cores = stat.split('\n').filter(l => /^cpu\d/.test(l)).length
+    raw.cpu = { load, temp: Number.isFinite(t) ? t / 1000 : undefined, cores: cores || undefined }
   }
 
   // Processing memory
@@ -316,8 +312,6 @@ async function collectLinux($: EngineInterface): Promise<Raw> {
   return raw
 }
 
-const gb = (b: number, digits: number) => `${(b / 1073741824).toFixed(digits)}G`
-
 // The bar's entries from one reading, each with its warning level when warnings are on.
 function toMetrics(raw: Raw, cfg: ResmonConfig): ResmonMetric[] {
   const len = cfg.graphLen
@@ -325,6 +319,9 @@ function toMetrics(raw: Raw, cfg: ResmonConfig): ResmonMetric[] {
   const lv = (id: string, field: 'value' | 'temp') => ws.find(w => w.id === id && w.field === field)?.level
   const out: ResmonMetric[] = []
   const base = { max: '', temp: '' }
+  const width = cfg.prefix === 'binary' ? 5 : 4
+  const dr = (b: number) => diskRate(b, cfg).padStart(width)
+  const nr = (b: number) => netRate(b, cfg).padStart(cfg.netBits ? 5 : width)
   if (raw.cpu) {
     const t = raw.cpu.temp
     out.push({
@@ -332,19 +329,19 @@ function toMetrics(raw: Raw, cfg: ResmonConfig): ResmonMetric[] {
       id: 'cpu',
       kind: 'cpu',
       label: 'CPU',
-      value: `${Math.round(raw.cpu.load * 100)}%`.padStart(4),
-      temp: t !== undefined ? `${Math.round(t)}°C`.padStart(4) : '',
+      value: cpuLoad(raw.cpu.load, raw.cpu.cores, cfg).padStart(cfg.cpuNormalise ? 4 : 5),
+      temp: t !== undefined ? temp(t, cfg).padStart(4) : '',
       tempLevel: lv('cpu', 'temp'),
       hist: push('cpu', raw.cpu.load, len),
     })
   }
   if (raw.mem) {
     const { used, total } = raw.mem
-    out.push({ ...base, id: 'mem', kind: 'mem', label: 'RAM', value: gb(used, 1).padStart(5), max: `/${gb(total, 1)}`, level: lv('mem', 'value'), hist: push('mem', used / total, len) })
+    out.push({ ...base, id: 'mem', kind: 'mem', label: 'RAM', value: memSize(used, cfg).padStart(5), max: `/${memSize(total, cfg)}`, level: lv('mem', 'value'), hist: push('mem', used / total, len) })
   }
   if (raw.swap && raw.swap.total > 0) {
     const { used, total } = raw.swap
-    out.push({ ...base, id: 'swap', kind: 'swap', label: 'SWAP', value: gb(used, 1).padStart(5), max: `/${gb(total, 1)}`, level: lv('swap', 'value'), hist: push('swap', used / total, len) })
+    out.push({ ...base, id: 'swap', kind: 'swap', label: 'SWAP', value: memSize(used, cfg).padStart(5), max: `/${memSize(total, cfg)}`, level: lv('swap', 'value'), hist: push('swap', used / total, len) })
   }
   if (raw.gpu) {
     const g = raw.gpu
@@ -354,7 +351,7 @@ function toMetrics(raw: Raw, cfg: ResmonConfig): ResmonMetric[] {
       kind: 'gpu',
       label: 'GPU',
       value: `${Math.round(g.util)}%`.padStart(4),
-      temp: g.temp !== undefined ? `${Math.round(g.temp)}°C`.padStart(4) : '',
+      temp: g.temp !== undefined ? temp(g.temp, cfg).padStart(4) : '',
       tempLevel: lv('gpu', 'temp'),
       hist: push('gpu', g.util / 100, len),
     })
@@ -363,8 +360,8 @@ function toMetrics(raw: Raw, cfg: ResmonConfig): ResmonMetric[] {
       id: 'vram',
       kind: 'vram',
       label: 'VRAM',
-      value: gb(g.vramUsed, 1).padStart(5),
-      max: `/${gb(g.vramTotal, 0)}`,
+      value: memSize(g.vramUsed, cfg).padStart(5),
+      max: `/${memSize(g.vramTotal, cfg, 0)}`,
       level: lv('vram', 'value'),
       hist: push('vram', g.vramUsed / (g.vramTotal || 1), len),
     })
@@ -377,8 +374,8 @@ function toMetrics(raw: Raw, cfg: ResmonConfig): ResmonMetric[] {
       kind: 'disk',
       label: d.name,
       // Same width either way, so entries keep their places when a platform has no read/write split.
-      value: d.write === undefined ? `IO${fmtRate(d.read)}`.padEnd(11) : `R${fmtRate(d.read)} W${fmtRate(d.write)}`,
-      space: d.total ? { used: fmtBytes(d.used ?? 0, 1).padStart(4), total: fmtBytes(d.total, 1) } : undefined,
+      value: d.write === undefined ? `IO${dr(d.read)}`.padEnd(11) : `R${dr(d.read)} W${dr(d.write)}`,
+      space: d.total ? { used: diskSize(d.used ?? 0, cfg).padStart(4), total: diskSize(d.total, cfg) } : undefined,
       level: lv(id, 'value'),
       hist: pushRate(id, d.read + (d.write ?? 0), 1e6, len),
     })
@@ -390,7 +387,7 @@ function toMetrics(raw: Raw, cfg: ResmonConfig): ResmonMetric[] {
       id,
       kind: 'net',
       label: n.label,
-      value: `↓${fmtRate(n.rx)} ↑${fmtRate(n.tx)}`,
+      value: `↓${nr(n.rx)} ↑${nr(n.tx)}`,
       max: n.speedMb ? `/${n.speedMb}Mb` : '',
       hist: pushRate(id, n.rx + n.tx, 1e5, len),
     })
@@ -833,6 +830,44 @@ export const register: Register = on => {
           </Box>
         </Box>
         <Box flexDirection="column">
+          <Text bold>Units</Text>
+          <Box flexDirection="row" columnGap={1}>
+            <Text>Prefixes:</Text>
+            {(['auto', 'decimal', 'binary'] as const).map(v => (
+              <Button
+                key={`prefix-${v}`}
+                plain
+                label={`${cfg.prefix === v ? '(•)' : '( )'} ${v === 'auto' ? 'auto (memory GiB, disks GB)' : v === 'decimal' ? 'decimal (GB)' : 'binary (GiB)'}`}
+                onPress={() => setCfg($, c => ({ ...c, prefix: v }))}
+              />
+            ))}
+          </Box>
+          <Box flexDirection="row" columnGap={1}>
+            <Text>Temperature:</Text>
+            {(['C', 'F', 'K'] as const).map(v => (
+              <Button
+                key={`tunit-${v}`}
+                plain
+                label={`${cfg.tempUnit === v ? '(•)' : '( )'} ${v === 'K' ? 'K' : `°${v}`}`}
+                onPress={() => setCfg($, c => ({ ...c, tempUnit: v }))}
+              />
+            ))}
+          </Box>
+          <Button
+            key="netbits"
+            plain
+            label={`${box(cfg.netBits)} Network rates in bits per second`}
+            onPress={() => setCfg($, c => ({ ...c, netBits: !c.netBits }))}
+          />
+          <Button
+            key="cpunorm"
+            plain
+            label={`${box(cfg.cpuNormalise)} CPU load over all cores (off: 100% per busy core)`}
+            onPress={() => setCfg($, c => ({ ...c, cpuNormalise: !c.cpuNormalise }))}
+          />
+          <Text dimColor>The bar only: the report Claude reads keeps GiB and °C.</Text>
+        </Box>
+        <Box flexDirection="column">
           <Text bold>Warnings</Text>
           <Button
             key="warn"
@@ -862,7 +897,7 @@ export const register: Register = on => {
               />
             ))}
           </Box>
-          <Text dimColor>Amber from 10 points below (5 for disks). CPU and GPU: amber at 80 °C, red at 90 °C.</Text>
+          <Text dimColor>{`Amber from 10 points below (5 for disks). CPU and GPU: amber at ${temp(TEMP_WARN, cfg)}, red at ${temp(TEMP_DANGER, cfg)}.`}</Text>
           <Button
             key="tell"
             plain

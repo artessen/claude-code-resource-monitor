@@ -1,6 +1,6 @@
 {
   "name": "resmon",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Compact, configurable system resource monitor for Claude Code: CPU, RAM, swap, NVIDIA GPU and VRAM, disks and network on one line above the prompt, with warning colours and a tool Claude can query (Linux; Windows and macOS experimental)",
   "author": { "name": "Arthur Hrast Essenfelder", "url": "https://github.com/artessen" },
   "homepage": "https://github.com/artessen/claude-code-resource-monitor",

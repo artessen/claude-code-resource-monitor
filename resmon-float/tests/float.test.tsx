@@ -1,6 +1,8 @@
 import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
+import { netRate, temp } from '../hooks/units'
+
 // Cast where called: the tool joins the generated MCP types only once the mod has loaded.
 const TOOL = 'mcp__resmon-float__system_resources'
 
@@ -23,7 +25,7 @@ const WINDOWS = [
   'diskinfo 0 1000204886016 Samsung SSD 980 1TB\n',
   't 10000\ncpu 12\nmem 8388608 16777216\nswap 0 4194304\ndio 0 1000000 500000\n',
   'dspace 0 400000000000 1000000000000\nnet 12 wifi 5000000 100000 866\nend\n',
-  't 12000\ncpu 30\nmem 8400000 16777216\nswap 0 4194304\ndio 0 5000000 2500000\nnet 12 wifi 6000000 120000 866\nend\n',
+  't 12000\ncpu 30 - 8\nmem 8400000 16777216\nswap 0 4194304\ndio 0 5000000 2500000\nnet 12 wifi 6000000 120000 866\nend\n',
 ]
 
 // Two macOS frames 2 s apart, as the sh sampler prints them: no read/write split for disks.
@@ -49,7 +51,7 @@ async function settle() {
   await new Promise<void>(resolve => wait(resolve, 150))
 }
 
-function world(on: On, opts: { files?: Record<string, string>; platform?: string; chunks?: readonly string[] } = {}) {
+function world(on: On, opts: { files?: Record<string, string>; platform?: string; chunks?: readonly string[]; saved?: object } = {}) {
   const files = opts.files ?? LINUX
   const spawned: string[][] = []
   on('fs.read', (_, e) => {
@@ -67,7 +69,7 @@ function world(on: On, opts: { files?: Record<string, string>; platform?: string
     return { value: { code: 0, signal: null } }
   })
   on('session.info', () => ({ value: { platform: opts.platform ?? 'linux' } as never }))
-  on('store.get', () => ({ value: undefined }))
+  on('store.get', (_, e) => ({ value: e.key === 'cfg' ? opts.saved : undefined }) as never)
   on('store.set', () => ({ value: undefined }))
   on('command.register', () => ({ value: { command: 'resmon-float' } }))
   on('tool.register', (_, e) => ({ value: { tool: `mcp__resmon-float__${e.name}` } }))
@@ -150,4 +152,27 @@ test('macOS: the sh sampler gives disks one combined rate', async ($, on) => {
   expect(out.result).toMatch(/disk0: read \+ write 1\.0 MB\/s/)
   expect(out.result).toMatch(/wifi \(en0\): down 1\.0 kB\/s, up 250 B\/s/)
   expect(out.result).toMatch(/sampler stopped/)
+})
+
+test('units: binary prefixes, bits, Fahrenheit and per-core CPU change the bar, not the report', async ($, on) => {
+  world(on, { platform: 'windows', chunks: WINDOWS, saved: { prefix: 'binary', netBits: true, tempUnit: 'F', cpuNormalise: false } })
+  await $.session.start({ cwd: 'C:\\', surface: 'desktop', isInteractive: true })
+  await settle()
+  const ui = await $.ui.mount({ ...HINT, surface: 'terminal' })
+  // 30% over 8 cores; 8.0 GiB; disk 0 reads 2,000,000 B/s (1.9 MiB/s) and writes 1,000,000 B/s (977 KiB/s).
+  for (const text of ['240%', '8.0Gi', 'R  2Mi', 'W977Ki']) {
+    expect(await ui.find({ type: 'Text', text })).toBeTruthy()
+  }
+  await ui.unmount()
+  const out = (await $.tool.call({ tool: TOOL } as never)) as { result?: string }
+  expect(out.result).toMatch(/CPU: 30% load/)
+  expect(out.result).toMatch(/RAM: 8\.0 GiB/)
+})
+
+test('units: temperatures and bit rates', () => {
+  const u = { prefix: 'auto', netBits: true, tempUnit: 'F', cpuNormalise: true } as const
+  expect(temp(34, u)).toBe('93°F')
+  expect(temp(34, { ...u, tempUnit: 'K' })).toBe('307K')
+  expect(netRate(500000, u)).toBe('4Mb')
+  expect(netRate(500000, { ...u, netBits: false })).toBe('500K')
 })

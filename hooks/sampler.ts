@@ -5,7 +5,7 @@
 //   diskinfo <id> <bytes> <model...>       once, before the first frame
 //   netkind <id> <wifi|eth>                once, before the first frame
 //   t <ms>                                 opens a frame (the script's wall clock)
-//   cpu <load %> [<°C>]
+//   cpu <load %> [<°C|-> [<logical cores>]]
 //   mem <used KiB> <total KiB>
 //   swap <used KiB> <total KiB>
 //   dio <id> <read bytes> <write bytes|->  cumulative since boot; '-' when only a total exists
@@ -20,7 +20,7 @@ import type { Raw } from './report'
 
 export type Frame = {
   t: number
-  cpu?: { load: number; temp?: number }
+  cpu?: { load: number; temp?: number; cores?: number }
   mem?: { used: number; total: number }
   swap?: { used: number; total: number }
   dio: Record<string, { r: number; w?: number }>
@@ -59,7 +59,7 @@ export class FrameReader {
       const c = this.cur
       if (tag === 'cpu') {
         const load = num(f[0])
-        if (load !== undefined) c.cpu = { load: Math.min(1, Math.max(0, load / 100)), temp: num(f[1]) }
+        if (load !== undefined) c.cpu = { load: Math.min(1, Math.max(0, load / 100)), temp: num(f[1]), cores: num(f[2]) }
       } else if (tag === 'mem' || tag === 'swap') {
         const used = num(f[0])
         const total = num(f[1])
@@ -128,7 +128,7 @@ export function windowsArgv(intervalSeconds: number): string[] {
     `$every = [Math]::Max(1, [int](30 / ${iv}))`,
     'while ($true) {',
     '  "t $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"',
-    '  "cpu $([int]((Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average))"',
+    '  "cpu $([int]((Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average)) - $([Environment]::ProcessorCount)"',
     '  $os = Get-CimInstance Win32_OperatingSystem',
     '  "mem $([int64]$os.TotalVisibleMemorySize - [int64]$os.FreePhysicalMemory) $([int64]$os.TotalVisibleMemorySize)"',
     '  $pf = @(Get-CimInstance Win32_PageFileUsage)',
@@ -194,10 +194,11 @@ const MAC_SCRIPT = `
 iv="$1"
 pg=$(vm_stat | awk '/page size of/ {print $8}')
 tot=$(sysctl -n hw.memsize)
+nc=$(sysctl -n hw.logicalcpu)
 networksetup -listallhardwareports 2>/dev/null | awk '/^Hardware Port:/ {p = $0} /^Device:/ {print "netkind", $2, (p ~ /Wi-Fi|AirPort/ ? "wifi" : "eth")}'
 while :; do
   echo "t $(($(date +%s) * 1000))"
-  top -l 2 -n 0 -s 1 | awk '/^CPU usage/ {u = $3 + 0; s = $5 + 0} END {print "cpu", u + s}'
+  top -l 2 -n 0 -s 1 | awk -v nc="$nc" '/^CPU usage/ {u = $3 + 0; s = $5 + 0} END {print "cpu", u + s, "-", nc}'
   vm_stat | awk -v pg="$pg" -v tot="$tot" '/^Pages active/ {a = $3 + 0} /^Pages wired down/ {w = $4 + 0} /occupied by compressor/ {c = $5 + 0} END {printf "mem %d %d\\n", (a + w + c) * pg / 1024, tot / 1024}'
   sysctl -n vm.swapusage | awk 'function k(s) {n = s + 0; if (s ~ /G$/) n *= 1048576; else if (s ~ /M$/) n *= 1024; return n} {printf "swap %d %d\\n", k($6), k($3)}'
   iostat -Id -n 16 | awk 'NR == 1 {for (i = 1; i <= NF; i++) n[i] = $i; c = NF} NR == 3 {for (i = 1; i <= c; i++) printf "dio %s %.0f -\\n", n[i], $(3 * i) * 1048576}'

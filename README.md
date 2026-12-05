@@ -130,6 +130,15 @@ Two independent settings for disk entries:
 
 The mark between entries: `│`, `·`, `|`, or none (two spaces). Default: `│`.
 
+### Units
+
+How the bar prints its figures, after the GNOME Resources options. They change the bar only: the `system_resources` report Claude reads always gives GiB, decimal rates and °C, so its figures stay comparable whatever you choose.
+
+- **Prefixes**: *auto* (memory in binary GiB shown as `G`, disk space and rates decimal, as most system tools print them), *decimal* (everything in kB, MB, GB), or *binary* (everything in `Ki`, `Mi`, `Gi`, e.g. `8.0Gi`, `R  2Mi`). Default: auto.
+- **Temperature**: °C, °F or K. The warning lines (amber at 80 °C, red at 90 °C) stay the same temperatures, shown in the unit chosen. Default: °C.
+- **Network rates in bits per second**: `4Mb` instead of `500K`, always with decimal prefixes, as link speeds are given. Default: off.
+- **CPU load over all cores**: 100% means every core is busy. Turned off, 100% stands for one busy core, so a fully loaded 8-core processor reads `800%`, as `top` prints it. The sparkline stays on the whole-processor scale. Default: on.
+
 ### Warnings
 
 **Colour figures amber, then red, near their limits** switches the warning colours (default: on). **RAM, swap, VRAM red at** and **Disk space red at** set the red lines described under [Warnings](#warnings). **Tell Claude when a warning starts or clears** switches the note beside your prompt (default: on). The `system_resources` tool reports warnings whatever these settings say.
@@ -183,7 +192,7 @@ Why not in the model row itself: the only spot a mod can draw in that row is the
 
 ## Development
 
-Each mod is a hooks module, `hooks/register.tsx` (`resmon-float/hooks/register.tsx` for the variant, with `gear.tsx` for the floating line's clickable gear), with its state contract in `types/index.d.ts`. Two files are shared by both mods and kept identical: `hooks/sampler.ts` holds the Windows and macOS sampler scripts and the parsing of their output, and `hooks/report.ts` holds the warning rules and the report Claude reads. To work on it, load the folder directly:
+Each mod is a hooks module, `hooks/register.tsx` (`resmon-float/hooks/register.tsx` for the variant, with `gear.tsx` for the floating line's clickable gear), with its state contract in `types/index.d.ts`. Two files are shared by both mods and kept identical: `hooks/sampler.ts` holds the Windows and macOS sampler scripts and the parsing of their output, `hooks/report.ts` holds the warning rules and the report Claude reads, and `hooks/units.ts` formats the bar's figures per the Units settings. To work on it, load the folder directly:
 
 ```bash
 claude --plugin-dir /path/to/claude-code-resource-monitor
