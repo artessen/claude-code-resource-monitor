@@ -6,6 +6,13 @@
 
 *The band in the Claude desktop app, with disks and network switched off, capacities on and graphs off.*
 
+The repository holds two variants of the same monitor. Install one of them, not both, or you get two monitors:
+
+| Mod | Where it draws |
+| --- | --- |
+| `resmon` | a band above the prompt, with its own frame (this README's main subject) |
+| [`resmon-float`](#resmon-float-the-row-under-the-model-selector) | a frameless row under the model selector at the bottom of the chat, or floating just above the message box |
+
 ## What it shows
 
 | Entry | Value | Graph |
@@ -48,6 +55,12 @@ claude plugin install resmon --marketplace artessen/claude-code-resource-monitor
 ```
 
 In the Claude desktop app, where `/plugin` does not run: click **+** next to the prompt box, then **Plugins**, **Add marketplace** with `artessen/claude-code-resource-monitor`, then **Add plugin**. A mod installed from a terminal at the user scope also loads in the desktop app's local sessions.
+
+For the `resmon-float` variant, use the same lines with `resmon-float` in place of `resmon`:
+
+```
+/plugin install resmon-float --marketplace artessen/claude-code-resource-monitor
+```
 
 ## Use and configure
 
@@ -114,16 +127,28 @@ How many samples each sparkline holds: 4, 6, 10 or 20, i.e. 8 s to 40 s of histo
 
 The band gives up detail before it gives up entries, in this order: graphs shrink to 6 and then 4 samples, then capacities, temperatures and finally graphs are dropped, and only then are whole entries left out from the end of the order.
 
+## resmon-float: the row under the model selector
+
+`resmon-float` shows the same entries with the same settings, but without the band's frame. It has two placements, chosen under **⚙ → Placement**:
+
+- **Under the model row** (default): a full-width row of its own directly under the model selector (`Opus 5.5 Medium Auto` in the desktop app), the lowest row the app gives mods. The bar is right-aligned, ending at the row's right edge, and any hint the app shows on that row (such as `esc to interrupt`) stays at its left. The app draws buttons first on that row, so the **⚙** sits at the far left.
+- **Floating above the message box**: one line floating just above the message box across the chat's width; open its settings with `/resmon-float`. The app ignores text size there, so this placement uses normal-size text, and a long message being typed can push the line out of view. **Background → Solid** paints a dark strip behind the line so chat text scrolling under it does not show through.
+
+Everything else (Order, Resources, Devices, Show, Disks, Separator, Refresh every, Graph length) works as described above. Text size applies to the row under the model row only. Its command is `/resmon-float`, with the same `on`, `off` and `reset` arguments, and its settings are kept separately from `resmon`'s.
+
+Why not in the model row itself: the only spot a mod can draw in that row is the mode labels' slot at its right end, which the app caps at about 20 characters, so a full bar is cut off there.
+
 ## Limitations
 
-- In the desktop app a mod can only draw inside the chat column, so the band sits above the prompt rather than at the bottom of the whole window. The padding above and below it belongs to the app's band frame.
+- In the desktop app a mod can only draw inside the chat column, so neither variant can span the whole window like an editor's status bar. The padding above and below the band belongs to the app's band frame.
+- `resmon-float` right-aligns its row by padding it with spaces, from an estimate of how many characters fit; at some window widths it may stop slightly short of the right edge.
 - The smallest text size is the smallest the app offers to mods.
 - Linux only; macOS and Windows have no `/proc`.
 - One NVIDIA GPU is shown (the first `nvidia-smi` reports). AMD and Intel GPUs are not read.
 
 ## Development
 
-The mod is a single hooks module, `hooks/register.tsx`, with its state contract in `types/index.d.ts`. To work on it, load the folder directly:
+Each mod is a single hooks module, `hooks/register.tsx` (`resmon-float/hooks/register.tsx` for the variant, with `gear.tsx` for the floating line's clickable gear), with its state contract in `types/index.d.ts`. To work on it, load the folder directly:
 
 ```bash
 claude --plugin-dir /path/to/claude-code-resource-monitor

@@ -1,6 +1,6 @@
 {
   "name": "claude-code-resource-monitor",
-  "description": "Claude Code mods by Arthur Hrast Essenfelder: a compact system resource monitor",
+  "description": "Claude Code mods by Arthur Hrast Essenfelder: a compact system resource monitor, as a band above the prompt or as a row under the model selector",
   "owner": {
     "name": "Arthur Hrast Essenfelder",
     "url": "https://github.com/artessen"
@@ -10,6 +10,11 @@
       "name": "resmon",
       "source": "./",
       "description": "Compact, configurable system resource monitor on one line above the Claude Code prompt (Linux)"
+    },
+    {
+      "name": "resmon-float",
+      "source": "./resmon-float",
+      "description": "The resource monitor on its own row under the model selector, or floating above the message box (Linux)"
     }
   ]
 }

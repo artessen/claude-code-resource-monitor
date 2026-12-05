@@ -1,0 +1,23 @@
+{
+  "name": "resmon-float",
+  "version": "0.1.0",
+  "description": "Variant of resmon that draws the resource monitor on its own row under the model selector (or floating above the message box) instead of in a band above the prompt (Linux)",
+  "author": {
+    "name": "Arthur Hrast Essenfelder",
+    "url": "https://github.com/artessen"
+  },
+  "homepage": "https://github.com/artessen/claude-code-resource-monitor",
+  "repository": "https://github.com/artessen/claude-code-resource-monitor",
+  "license": "MIT",
+  "keywords": [
+    "monitor",
+    "resources",
+    "cpu",
+    "gpu",
+    "memory",
+    "disk",
+    "network",
+    "status"
+  ],
+  "types": "./types/index.d.ts"
+}
