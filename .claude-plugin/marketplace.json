@@ -1,0 +1,15 @@
+{
+  "name": "claude-code-resource-monitor",
+  "description": "Claude Code mods by Arthur Hrast Essenfelder: a compact system resource monitor",
+  "owner": {
+    "name": "Arthur Hrast Essenfelder",
+    "url": "https://github.com/artessen"
+  },
+  "plugins": [
+    {
+      "name": "resmon",
+      "source": "./",
+      "description": "Compact, configurable system resource monitor on one line above the Claude Code prompt (Linux)"
+    }
+  ]
+}
