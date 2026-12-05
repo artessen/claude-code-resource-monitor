@@ -1,6 +1,6 @@
 # resmon: a resource monitor for Claude Code
 
-`resmon` is a Claude Code mod that keeps a compact, single-line system monitor just above the prompt, so you can watch CPU, memory, GPU, disk and network load while Claude works, without leaving the session. It is inspired by the VS Code extension [vscode-resource-monitor](https://github.com/chneau/vscode-resource-monitor) and by the GNOME Resources app.
+`resmon` is a Claude Code mod that keeps a compact, single-line system monitor just above the prompt, so you can watch CPU, memory, GPU, disk and network load while Claude works, without leaving the session. Figures near their limits turn amber, then red, and Claude itself can read the monitor through a tool, so it can check free memory before it starts a heavy job. It runs on Linux, and experimentally on Windows and macOS. It is inspired by the VS Code extension [vscode-resource-monitor](https://github.com/chneau/vscode-resource-monitor) and by the GNOME Resources app.
 
 ![The resmon band above the Claude Code prompt](docs/band.png)
 
@@ -29,14 +29,38 @@ Rates are in bytes per second with SI prefixes (`K` = 1000). Disk and network gr
 
 Partitions are not listed separately, and a network interface only appears while it is up, so plugging in an Ethernet cable adds an `eth` entry.
 
+## Warnings
+
+A figure close to its limit turns amber, and red at the limit, without moving anything on the line:
+
+| Figure | Amber from | Red at |
+| --- | --- | --- |
+| RAM, swap and VRAM in use | 10 points below the red line | 90% by default (80, 85, 90 or 95%) |
+| Filesystem space used on a disk | 5 points below the red line | 90% by default (85, 90 or 95%) |
+| CPU and GPU temperature | 80 °C | 90 °C |
+
+CPU and GPU load never warn, since a machine running at full load is usually doing what you asked. Disk space is checked even while the Space setting hides it, so a nearly full disk colours its read/write rates.
+
+## Claude can read it
+
+Each mod gives Claude a read-only tool, `system_resources`, that returns every figure of the machine in plain text: CPU load and temperature, RAM and swap in use and available, GPU utilisation, VRAM and temperature, each disk's read/write rates and filesystem space, each connected interface's rates, and the warnings. Claude uses it before starting a memory-, GPU- or disk-heavy job, when a command is slow or was killed, or when you ask how loaded the machine is. `/resmon text` prints the same report in the chat.
+
+When a warning starts or clears, the mod also adds a one-line note beside your next prompt, so Claude learns about it without calling the tool. Nothing is added while the warnings stay the same. Switch this off under **⚙ → Warnings**.
+
 ## Requirements
 
-- Linux: values are read from `/proc` and `/sys`.
-- `lsblk` (util-linux, present on virtually every distribution) for disk space.
-- `nvidia-smi` for the GPU and VRAM entries; without it those entries are simply absent.
 - Claude Code with mod support (tested on 2.1.334, in the desktop app's Code tab and in the terminal).
+- `nvidia-smi` for the GPU and VRAM entries, on any system. Without it those entries are simply absent.
 
-The mod runs only local, read-only commands (`cat`, `lsblk`, `nvidia-smi`) and makes no network requests.
+| System | Status | How it reads |
+| --- | --- | --- |
+| Linux | tested daily | `/proc` and `/sys`, plus `lsblk` for disk space |
+| Windows 10 and 11 | experimental | one PowerShell 5.1 process for the session, querying Windows' built-in system information (no administrator rights needed) |
+| macOS | experimental | one `sh` process for the session, running `top`, `vm_stat`, `sysctl`, `iostat` and `netstat` from the base system |
+
+The Windows and macOS samplers are covered by the test suite and the macOS script has been run against sample output from each macOS tool, but neither has yet run on a real Windows or macOS machine. Reports are welcome as GitHub issues. Where a sampler cannot start, `/resmon text` and the tool say why.
+
+The mod runs only local, read-only commands and makes no network requests.
 
 ## Install
 
@@ -106,9 +130,13 @@ Two independent settings for disk entries:
 
 The mark between entries: `│`, `·`, `|`, or none (two spaces). Default: `│`.
 
+### Warnings
+
+**Colour figures amber, then red, near their limits** switches the warning colours (default: on). **RAM, swap, VRAM red at** and **Disk space red at** set the red lines described under [Warnings](#warnings). **Tell Claude when a warning starts or clears** switches the note beside your prompt (default: on). The `system_resources` tool reports warnings whatever these settings say.
+
 ### Refresh every
 
-How often the values are sampled: 1, 2 or 5 seconds. Default: 2 s. Each sample reads `/proc` and `/sys` and runs `nvidia-smi` once, so 1 s costs slightly more CPU.
+How often the values are sampled: 1, 2 or 5 seconds. On Windows the shortest interval is 2 s, as each reading costs PowerShell a fraction of a second of CPU. Default: 2 s. Each sample reads `/proc` and `/sys` and runs `nvidia-smi` once, so 1 s costs slightly more CPU.
 
 ### Graph length
 
@@ -119,6 +147,7 @@ How many samples each sparkline holds: 4, 6, 10 or 20, i.e. 8 s to 40 s of histo
 | Command | Does |
 | --- | --- |
 | `/resmon` | opens the settings pane (same as ⚙) |
+| `/resmon text` | prints every figure and warning in the chat, as Claude's tool returns them |
 | `/resmon off` | switches every family off, hiding the band |
 | `/resmon on` | switches every family back on |
 | `/resmon reset` | restores all defaults, including the order |
@@ -138,7 +167,7 @@ The band gives up detail before it gives up entries, in this order: graphs shrin
 - **Under the model row** (default): a full-width row of its own directly under the model selector (`Opus 5.5 Medium Auto` in the desktop app), the lowest row the app gives mods. The app lays that row out from the left and draws buttons first, so the **⚙** opens the row and the entries follow it.
 - **Floating above the message box**: one line floating just above the message box across the chat's width; open its settings with `/resmon-float`. The app ignores text size there, so this placement uses normal-size text, and a long message being typed can push the line out of view. **Background → Solid** paints a dark strip behind the line so chat text scrolling under it does not show through.
 
-Everything else (Order, Resources, Devices, Show, Disks, Separator, Refresh every, Graph length) works as described above. Text size applies to the row under the model row only. Its command is `/resmon-float`, with the same `on`, `off` and `reset` arguments, and its settings are kept separately from `resmon`'s.
+Everything else (Order, Resources, Devices, Show, Disks, Warnings, Separator, Refresh every, Graph length, the `system_resources` tool) works as described above. Text size applies to the row under the model row only. Its command is `/resmon-float`, with the same `text`, `on`, `off` and `reset` arguments, and its settings are kept separately from `resmon`'s.
 
 Why not in the model row itself: the only spot a mod can draw in that row is the mode labels' slot at its right end, which the app caps at about 20 characters, so a full bar is cut off there.
 
@@ -147,12 +176,14 @@ Why not in the model row itself: the only spot a mod can draw in that row is the
 - In the desktop app a mod can only draw inside the chat column, so neither variant can span the whole window like an editor's status bar. The padding above and below the band belongs to the app's band frame.
 - `resmon-float`'s row under the model selector is left-aligned: the app ignores right alignment on that row.
 - The smallest text size is the smallest the app offers to mods.
-- Linux only; macOS and Windows have no `/proc`.
-- One NVIDIA GPU is shown (the first `nvidia-smi` reports). AMD and Intel GPUs are not read.
+- Windows and macOS support is experimental (see [Requirements](#requirements)).
+- On Windows and macOS there is no CPU temperature, as both need administrator rights for it.
+- On macOS disks show one combined read + write rate (`IO`), and no filesystem space, as APFS volumes do not map onto physical disks one to one.
+- One NVIDIA GPU is shown (the first `nvidia-smi` reports). AMD, Intel and Apple GPUs are not read.
 
 ## Development
 
-Each mod is a single hooks module, `hooks/register.tsx` (`resmon-float/hooks/register.tsx` for the variant, with `gear.tsx` for the floating line's clickable gear), with its state contract in `types/index.d.ts`. To work on it, load the folder directly:
+Each mod is a hooks module, `hooks/register.tsx` (`resmon-float/hooks/register.tsx` for the variant, with `gear.tsx` for the floating line's clickable gear), with its state contract in `types/index.d.ts`. Two files are shared by both mods and kept identical: `hooks/sampler.ts` holds the Windows and macOS sampler scripts and the parsing of their output, and `hooks/report.ts` holds the warning rules and the report Claude reads. To work on it, load the folder directly:
 
 ```bash
 claude --plugin-dir /path/to/claude-code-resource-monitor
@@ -167,6 +198,16 @@ claude plugin validate /path/to/claude-code-resource-monitor
 ```bash
 claude plugin test /path/to/claude-code-resource-monitor
 ```
+
+```bash
+claude plugin test /path/to/claude-code-resource-monitor/resmon-float
+```
+
+The first command also picks up the tests under `resmon-float/` and runs them against `resmon`, where they fail: read only its `tests/band.test.tsx` results, and test the variant with the second command.
+
+## Acknowledgements
+
+The approach of a single long-lived sampler process for Windows and macOS, with its output parsed on the mod's side, follows [claude-resource-monitor](https://github.com/primelogiclabio/claude-resource-monitor) by primelogiclabio (MIT), as does the idea of a tool through which Claude reads the figures. That mod measures Claude Code's own processes rather than the whole machine, so the two can be installed side by side.
 
 ## Licence
 

@@ -1,4 +1,8 @@
+import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
+
+// Cast where called: the tool joins the generated MCP types only once the mod has loaded.
+const TOOL = 'mcp__resmon__system_resources'
 
 const FILES: Record<string, string> = {
   '/proc/stat': 'cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 1 0 1 8 0 0 0 0 0 0\ncpu1 1 0 1 8 0 0 0 0 0 0\n',
@@ -60,6 +64,7 @@ test('the band shows sampled resources and the pane hides one', async ($, on) =>
   on('clock.now', () => ({ value: 1000 }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  stubs(on)
 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
@@ -96,4 +101,59 @@ test('the band shows sampled resources and the pane hides one', async ($, on) =>
   expect(order).toBeTruthy()
   await band.press({ key: 'resmon-config' })
   await band.unmount()
+})
+
+function stubs(on: On) {
+  on('tool.register', (_, e) => ({ value: { tool: `mcp__resmon__${e.name}` } }))
+  on('session.info', () => ({ value: { platform: 'linux' } as never }))
+}
+
+// Sampling runs on after session.start; give it a moment to finish.
+async function settle() {
+  const { setTimeout: wait } = globalThis as unknown as { setTimeout: (fn: () => void, ms: number) => unknown }
+  await new Promise<void>(resolve => wait(resolve, 150))
+}
+
+test('a nearly full disk turns red, tells Claude once, and the tool reports it', async ($, on) => {
+  const ok = { exitCode: 0, stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
+  on('fs.read', (_, e) => {
+    const text = FILES[e.path]
+    return text === undefined ? { deny: 'ENOENT' } : { value: text }
+  })
+  on('process.run', (_, e) =>
+    e.argv[0] === 'lsblk'
+      ? { value: { ...ok, stdout: JSON.stringify({ blockdevices: [{ name: 'nvme0n1', type: 'disk', children: [{ name: 'nvme0n1p1', type: 'part', fsused: 940e9, fssize: 983e9 }] }] }) } }
+      : { value: { ...ok, exitCode: 1, stdout: '' } },
+  )
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('command.register', () => ({ value: { command: 'resmon' } }))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: 1000 }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  stubs(on)
+  const sent: (readonly string[] | undefined)[] = []
+  on('prompt.submit', (_, e) => {
+    sent.push(e.context)
+    return { text: e.text }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await settle()
+
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  // Text matching is by substring, so the outer slot matches too: look for the coloured value among all.
+  const hits = await band.findAll({ type: 'Text', text: ' R   0 W   0' })
+  expect(hits.some(h => h.props.color === '#d9675e')).toBe(true)
+  await band.unmount()
+
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
+  await $.prompt.submit({ text: 'again', wait: false, origin: { kind: 'composer' } })
+  expect(sent[0]?.[0]).toMatch(/Disk nvme0n1 space at 96%/)
+  expect(sent[1]?.length ?? 0).toBe(0)
+
+  const out = (await $.tool.call({ tool: TOOL } as never)) as { result?: string }
+  expect(out.result).toMatch(/nvme0n1 \(Samsung SSD 980 1TB\): read 0 B\/s, write 0 B\/s; space 940 GB of 983 GB used \(96%\)/)
+  expect(out.result).toMatch(/GPU: no NVIDIA GPU readable/)
+  expect(out.result).toMatch(/Warnings: RED Disk nvme0n1 space at 96%/)
 })

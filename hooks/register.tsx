@@ -2,8 +2,15 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren, Timer } from 'claude-code'
 
 import type { ResmonConfig, ResmonKind, ResmonMetric } from '../types'
+import { LEVEL_COLOR, report, warningKey, warningNote, warnings } from './report'
+import type { Raw } from './report'
+import { FrameReader, lines, macArgv, toRaw, windowsArgv } from './sampler'
+import type { Frame } from './sampler'
 
 const PANE = 'resmon-settings'
+const TOOL_NAME = 'system_resources'
+// A pattern rather than the name: the tool is in the generated MCP types only after the mod has loaded once.
+const TOOL = /^mcp__resmon__system_resources$/
 
 const DEFAULTS: ResmonConfig = {
   kinds: { cpu: true, mem: true, swap: true, gpu: true, vram: true, disk: true, net: true },
@@ -19,10 +26,14 @@ const DEFAULTS: ResmonConfig = {
   diskSpace: 'off',
   diskIO: true,
   order: [],
+  warn: true,
+  memWarn: 90,
+  diskWarn: 90,
+  tellClaude: true,
 }
 
 const cfgAtom = atom({ plugin: 'resmon', key: 'cfg' } as const, DEFAULTS, {
-  shape: 'cfg-2',
+  shape: 'cfg-3',
 })
 const metricsAtom = atom({ plugin: 'resmon', key: 'metrics' } as const, [])
 
@@ -58,7 +69,6 @@ const fmtBytes = (b: number, digits = 1): string => {
   return `${b >= 100 || i === 0 ? Math.round(b) : b.toFixed(digits)}${u[i]}`
 }
 const fmtRate = (b: number) => (b < 1 ? '0' : fmtBytes(b, 0)).padStart(4)
-const fmtGiB = (kib: number) => `${(kib / 1048576).toFixed(1)}G`
 const spark = (h: number[], n: number) =>
   h
     .slice(-n)
@@ -67,6 +77,10 @@ const spark = (h: number[], n: number) =>
     .padStart(n, ' ')
 
 // ---------- sampling ----------
+//
+// Each platform yields one Raw reading per tick (Linux: /proc and /sys read here; Windows and
+// macOS: a long-lived sampler child, see sampler.ts). publish() turns a reading into the bar's
+// metrics, with warning levels, and keeps it for the tool and the note to Claude.
 
 type Prev = {
   t: number
@@ -109,7 +123,13 @@ let timer: Timer | undefined
 let prev: Prev = { t: 0, disk: {}, net: {} }
 const hist: Record<string, number[]> = {}
 const peak: Record<string, number[]> = {}
-// Static facts read once: disk models/sizes, hwmon path for CPU temp.
+// The operating system, read at session start: 'windows' and 'macos' use a sampler child.
+let platform = 'linux'
+// The latest reading, for the tool and the note to Claude; and why there is none, if so.
+let last: Raw | undefined
+let problem: string | undefined
+// Bumped on every (re)start, so a sampler loop of an earlier interval ends itself.
+let generation = 0
 // Filesystem usage per whole disk, summed over its partitions; refreshed every 30 s.
 let space: { t: number; byDisk: Record<string, { used: number; total: number }> } = { t: -Infinity, byDisk: {} }
 
@@ -142,14 +162,10 @@ async function refreshSpace($: EngineInterface, now: number) {
   }
 }
 
-let facts:
-  | {
-      disks: Record<string, { model: string; bytes: number }>
-      cpuTemp: string | null
-      hasGpu: boolean
-      gpuName: string
-    }
-  | undefined
+// Static facts read once: Linux disk models and the hwmon path for the CPU temperature.
+let facts: { disks: Record<string, { model: string; bytes: number }>; cpuTemp: string | null } | undefined
+// The NVIDIA GPU, probed once on every platform (nvidia-smi ships with the Windows driver too).
+let gpuProbe: { has: boolean; name: string } | undefined
 
 function push(id: string, v: number, len: number) {
   const h = (hist[id] ??= [])
@@ -185,29 +201,46 @@ async function loadFacts($: EngineInterface) {
       break
     }
   }
-  let hasGpu = false
-  let gpuName = 'GPU'
-  try {
-    const r = await $.process.run(
-      ['nvidia-smi', '--query-gpu=name', '--format=csv,noheader'],
-      { timeoutMs: 5000 },
-    )
-    hasGpu = r.exitCode === 0
-    if (hasGpu) gpuName = r.stdout.trim().split('\n')[0] ?? 'GPU'
-  } catch {
-    hasGpu = false
-  }
-  return { disks, cpuTemp, hasGpu, gpuName }
+  return { disks, cpuTemp }
 }
 
-async function sample($: EngineInterface) {
-  const cfg = await read($, cfgAtom)
+async function readGpu($: EngineInterface): Promise<Raw['gpu']> {
+  if (gpuProbe === undefined) {
+    gpuProbe = { has: false, name: 'GPU' }
+    try {
+      const r = await $.process.run(['nvidia-smi', '--query-gpu=name', '--format=csv,noheader'], { timeoutMs: 5000 })
+      if (r.exitCode === 0) gpuProbe = { has: true, name: r.stdout.trim().split('\n')[0] || 'GPU' }
+    } catch {
+      // No nvidia-smi: no GPU entries.
+    }
+  }
+  if (!gpuProbe.has) return undefined
+  try {
+    const r = await $.process.run(
+      ['nvidia-smi', '--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu', '--format=csv,noheader,nounits'],
+      { timeoutMs: 5000 },
+    )
+    const [u, mu, mt, tc] = r.stdout.trim().split('\n')[0]!.split(',').map(s => Number(s.trim()))
+    return {
+      name: gpuProbe.name,
+      util: u ?? 0,
+      temp: Number.isFinite(tc) ? tc : undefined,
+      vramUsed: (mu ?? 0) * 1048576,
+      vramTotal: (mt ?? 0) * 1048576,
+    }
+  } catch {
+    // nvidia-smi failed this tick: skip the GPU entries.
+    return undefined
+  }
+}
+
+// One Linux reading from /proc and /sys; rates against the previous reading.
+async function collectLinux($: EngineInterface): Promise<Raw> {
   facts ??= await loadFacts($)
-  const len = cfg.graphLen
   const now = await $.clock.now()
   const dt = prev.t ? (now - prev.t) / 1000 : 0
-  const out: ResmonMetric[] = []
   const next: Prev = { t: now, disk: {}, net: {} }
+  const raw: Raw = { at: now, platform, disks: [], nets: [] }
 
   // Processing CPU
   const stat = await readOr($, '/proc/stat')
@@ -219,15 +252,7 @@ async function sample($: EngineInterface) {
     const dTot = prev.cpu ? total - prev.cpu.total : 0
     const load = dTot > 0 ? 1 - (idle - prev.cpu!.idle) / dTot : 0
     const t = facts.cpuTemp ? Number((await readOr($, facts.cpuTemp)).trim()) : NaN
-    out.push({
-      id: 'cpu',
-      kind: 'cpu',
-      label: 'CPU',
-      value: `${Math.round(load * 100)}%`.padStart(4),
-      max: '',
-      temp: Number.isFinite(t) ? `${Math.round(t / 1000)}°C`.padStart(4) : '',
-      hist: push('cpu', load, len),
-    })
+    raw.cpu = { load, temp: Number.isFinite(t) ? t / 1000 : undefined }
   }
 
   // Processing memory
@@ -235,68 +260,13 @@ async function sample($: EngineInterface) {
   const kb = (k: string) => Number(mi.match(new RegExp(`^${k}:\\s+(\\d+)`, 'm'))?.[1] ?? 0)
   const memTotal = kb('MemTotal')
   if (memTotal > 0) {
-    const used = memTotal - kb('MemAvailable')
+    raw.mem = { used: (memTotal - kb('MemAvailable')) * 1024, total: memTotal * 1024 }
     const swT = kb('SwapTotal')
-    const swU = swT - kb('SwapFree')
-    out.push({
-      id: 'mem',
-      kind: 'mem',
-      label: 'RAM',
-      value: fmtGiB(used).padStart(5),
-      max: `/${fmtGiB(memTotal)}`,
-      temp: '',
-      hist: push('mem', used / memTotal, len),
-    })
-    if (swT > 0) {
-      out.push({
-        id: 'swap',
-        kind: 'swap',
-        label: 'SWAP',
-        value: fmtGiB(swU).padStart(5),
-        max: `/${fmtGiB(swT)}`,
-        temp: '',
-        hist: push('swap', swU / swT, len),
-      })
-    }
-  }
-
-  // Processing GPU
-  if (facts.hasGpu) {
-    try {
-      const r = await $.process.run(
-        [
-          'nvidia-smi',
-          '--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu',
-          '--format=csv,noheader,nounits',
-        ],
-        { timeoutMs: 5000 },
-      )
-      const [u, mu, mt, tc] = r.stdout.trim().split('\n')[0]!.split(',').map(s => Number(s.trim()))
-      out.push({
-        id: 'gpu',
-        kind: 'gpu',
-        label: 'GPU',
-        value: `${u}%`.padStart(4),
-        max: '',
-        temp: Number.isFinite(tc) ? `${tc}°C`.padStart(4) : '',
-        hist: push('gpu', (u ?? 0) / 100, len),
-      })
-      out.push({
-        id: 'vram',
-        kind: 'vram',
-        label: 'VRAM',
-        value: `${((mu ?? 0) / 1024).toFixed(1)}G`.padStart(5),
-        max: `/${((mt ?? 0) / 1024).toFixed(0)}G`,
-        temp: '',
-        hist: push('vram', (mu ?? 0) / (mt || 1), len),
-      })
-    } catch {
-      // nvidia-smi failed this tick: skip the GPU entry.
-    }
+    if (swT > 0) raw.swap = { used: (swT - kb('SwapFree')) * 1024, total: swT * 1024 }
   }
 
   // Processing disks
-  if (cfg.diskSpace !== 'off') await refreshSpace($, now)
+  await refreshSpace($, now)
   const ds = await readOr($, '/proc/diskstats')
   for (const line of ds.split('\n')) {
     const p = line.trim().split(/\s+/)
@@ -306,22 +276,13 @@ async function sample($: EngineInterface) {
     const w = Number(p[9]) * 512
     next.disk[name] = { r, w }
     const o = prev.disk[name]
-    const rr = o && dt > 0 ? (r - o.r) / dt : 0
-    const wr = o && dt > 0 ? (w - o.w) / dt : 0
-    out.push({
-      id: `disk:${name}`,
-      kind: 'disk',
-      label: name,
-      value: `R${fmtRate(rr)} W${fmtRate(wr)}`,
-      max: '',
-      space: space.byDisk[name]?.total
-        ? {
-            used: fmtBytes(space.byDisk[name].used, 1).padStart(4),
-            total: fmtBytes(space.byDisk[name].total, 1),
-          }
-        : undefined,
-      temp: '',
-      hist: pushRate(`disk:${name}`, rr + wr, 1e6, len),
+    raw.disks.push({
+      name,
+      model: facts.disks[name].model,
+      read: o && dt > 0 ? (r - o.r) / dt : 0,
+      write: o && dt > 0 ? (w - o.w) / dt : 0,
+      used: space.byDisk[name]?.total ? space.byDisk[name].used : undefined,
+      total: space.byDisk[name]?.total || undefined,
     })
   }
 
@@ -339,27 +300,149 @@ async function sample($: EngineInterface) {
     const tx = v[8] ?? 0
     next.net[name] = { rx, tx }
     const o = prev.net[name]
-    const rr = o && dt > 0 ? (rx - o.rx) / dt : 0
-    const tr = o && dt > 0 ? (tx - o.tx) / dt : 0
     const speed = Number((await readOr($, `/sys/class/net/${name}/speed`)).trim())
-    out.push({
-      id: `net:${name}`,
-      kind: 'net',
+    raw.nets.push({
+      id: name,
       label: name.startsWith('w') ? 'wifi' : name.startsWith('e') ? 'eth' : name,
-      value: `↓${fmtRate(rr)} ↑${fmtRate(tr)}`,
-      max: speed > 0 ? `/${speed}Mb` : '',
-      temp: '',
-      hist: pushRate(`net:${name}`, rr + tr, 1e5, len),
+      rx: o && dt > 0 ? (rx - o.rx) / dt : 0,
+      tx: o && dt > 0 ? (tx - o.tx) / dt : 0,
+      speedMb: speed > 0 ? speed : undefined,
     })
   }
 
   prev = next
-  await update($, metricsAtom, () => out)
+  return raw
+}
+
+const gb = (b: number, digits: number) => `${(b / 1073741824).toFixed(digits)}G`
+
+// The bar's entries from one reading, each with its warning level when warnings are on.
+function toMetrics(raw: Raw, cfg: ResmonConfig): ResmonMetric[] {
+  const len = cfg.graphLen
+  const ws = cfg.warn ? warnings(raw, cfg) : []
+  const lv = (id: string, field: 'value' | 'temp') => ws.find(w => w.id === id && w.field === field)?.level
+  const out: ResmonMetric[] = []
+  const base = { max: '', temp: '' }
+  if (raw.cpu) {
+    const t = raw.cpu.temp
+    out.push({
+      ...base,
+      id: 'cpu',
+      kind: 'cpu',
+      label: 'CPU',
+      value: `${Math.round(raw.cpu.load * 100)}%`.padStart(4),
+      temp: t !== undefined ? `${Math.round(t)}°C`.padStart(4) : '',
+      tempLevel: lv('cpu', 'temp'),
+      hist: push('cpu', raw.cpu.load, len),
+    })
+  }
+  if (raw.mem) {
+    const { used, total } = raw.mem
+    out.push({ ...base, id: 'mem', kind: 'mem', label: 'RAM', value: gb(used, 1).padStart(5), max: `/${gb(total, 1)}`, level: lv('mem', 'value'), hist: push('mem', used / total, len) })
+  }
+  if (raw.swap && raw.swap.total > 0) {
+    const { used, total } = raw.swap
+    out.push({ ...base, id: 'swap', kind: 'swap', label: 'SWAP', value: gb(used, 1).padStart(5), max: `/${gb(total, 1)}`, level: lv('swap', 'value'), hist: push('swap', used / total, len) })
+  }
+  if (raw.gpu) {
+    const g = raw.gpu
+    out.push({
+      ...base,
+      id: 'gpu',
+      kind: 'gpu',
+      label: 'GPU',
+      value: `${Math.round(g.util)}%`.padStart(4),
+      temp: g.temp !== undefined ? `${Math.round(g.temp)}°C`.padStart(4) : '',
+      tempLevel: lv('gpu', 'temp'),
+      hist: push('gpu', g.util / 100, len),
+    })
+    out.push({
+      ...base,
+      id: 'vram',
+      kind: 'vram',
+      label: 'VRAM',
+      value: gb(g.vramUsed, 1).padStart(5),
+      max: `/${gb(g.vramTotal, 0)}`,
+      level: lv('vram', 'value'),
+      hist: push('vram', g.vramUsed / (g.vramTotal || 1), len),
+    })
+  }
+  for (const d of raw.disks) {
+    const id = `disk:${d.name}`
+    out.push({
+      ...base,
+      id,
+      kind: 'disk',
+      label: d.name,
+      // Same width either way, so entries keep their places when a platform has no read/write split.
+      value: d.write === undefined ? `IO${fmtRate(d.read)}`.padEnd(11) : `R${fmtRate(d.read)} W${fmtRate(d.write)}`,
+      space: d.total ? { used: fmtBytes(d.used ?? 0, 1).padStart(4), total: fmtBytes(d.total, 1) } : undefined,
+      level: lv(id, 'value'),
+      hist: pushRate(id, d.read + (d.write ?? 0), 1e6, len),
+    })
+  }
+  for (const n of raw.nets) {
+    const id = `net:${n.id}`
+    out.push({
+      ...base,
+      id,
+      kind: 'net',
+      label: n.label,
+      value: `↓${fmtRate(n.rx)} ↑${fmtRate(n.tx)}`,
+      max: n.speedMb ? `/${n.speedMb}Mb` : '',
+      hist: pushRate(id, n.rx + n.tx, 1e5, len),
+    })
+  }
+  return out
+}
+
+async function publish($: EngineInterface, raw: Raw) {
+  raw.gpu = await readGpu($)
+  last = raw
+  problem = undefined
+  const cfg = await read($, cfgAtom)
+  await update($, metricsAtom, () => toMetrics(raw, cfg))
+}
+
+async function sample($: EngineInterface) {
+  await publish($, await collectLinux($))
+}
+
+// Windows and macOS: one sampler child for the session; a new interval starts a new one.
+async function runSampler($: EngineInterface, intervalMs: number) {
+  const mine = generation
+  const argv = platform === 'windows' ? windowsArgv(intervalMs / 1000) : macArgv(intervalMs / 1000)
+  const reader = new FrameReader()
+  let before: Frame | null = null
+  let rest = ''
+  try {
+    for await (const chunk of $.process.spawn({ argv })) {
+      if (mine !== generation) return
+      if (chunk.stream !== 'stdout') continue
+      const split = lines(rest, chunk.text)
+      rest = split.rest
+      for (const line of split.lines) {
+        const frame = reader.push(line)
+        if (frame === null) continue
+        const raw = toRaw(frame, before, reader, platform)
+        before = frame
+        await publish($, raw)
+      }
+    }
+    if (mine === generation) problem = `the ${argv[0]} sampler stopped; figures are from its last reading`
+  } catch (err) {
+    if (mine === generation) problem = `the ${argv[0]} sampler could not run: ${err instanceof Error ? err.message : String(err)}`
+  }
 }
 
 async function start($: EngineInterface) {
   timer?.cancel()
+  generation += 1
   const cfg = await read($, cfgAtom)
+  if (platform === 'windows' || platform === 'macos') {
+    void runSampler($, cfg.intervalMs)
+    return
+  }
   timer = $.clock.every(cfg.intervalMs, () => {
     void sample($).catch(() => undefined)
   })
@@ -383,10 +466,54 @@ export const register: Register = on => {
     }
     await $.command.register({
       name: 'resmon',
-      description: 'Resource monitor: open its settings (or: on, off, reset)',
+      description: 'Resource monitor: open its settings (or: text, on, off, reset)',
     })
+    await $.tool.register({
+      name: TOOL_NAME,
+      description:
+        'Current load of the whole machine this session runs on: CPU load and temperature, RAM and swap in use and available, ' +
+        'NVIDIA GPU utilisation, VRAM and temperature, per-disk read/write rates and filesystem space, per-interface network rates, ' +
+        'and which figures are past their warning lines.',
+      whenToUse:
+        'Before starting a memory-, GPU- or disk-heavy job (to size it or a memory cap against what is free), when a command is ' +
+        'slow or was killed and resource exhaustion is a suspect, or when the user asks how loaded the machine is.',
+      inputSchema: { type: 'object', properties: {} },
+      isReadOnly: true,
+      isConcurrencySafe: true,
+      isDeferred: false,
+    })
+    const info = await $.session.info()
+    platform = info.platform === 'windows' || info.platform === 'macos' ? info.platform : info.platform === 'wsl' ? 'wsl' : 'linux'
     await start($)
     return next(e)
+  })
+
+  on('tool.call', { tool: TOOL }, async $ => {
+    const cfg = await read($, cfgAtom)
+    return { result: report(last, cfg, await $.clock.now(), cfg.intervalMs, problem) }
+  }).catch(($, e, next) => ({
+    deny: `resmon: the ${TOOL_NAME} tool failed${next.error ? `: ${next.error.message}` : ''}.`,
+  }))
+
+  // Beside a prompt, a one-line note to Claude when a warning starts or clears; never otherwise.
+  let noteKey = ''
+  on('prompt.submit', async ($, e, next) => {
+    let note: string | undefined
+    try {
+      const cfg = await read($, cfgAtom)
+      if (cfg.tellClaude && last !== undefined) {
+        const ws = warnings(last, cfg)
+        const key = warningKey(ws)
+        if (key !== noteKey) {
+          noteKey = key
+          note = warningNote(ws, TOOL_NAME)
+        }
+      }
+    } catch {
+      note = undefined
+    }
+    // A failure here never holds up the prompt: it goes on without a note.
+    return note === undefined ? next(e) : next({ ...e, context: [...(e.context ?? []), note] })
   })
 
   on('command.run', { command: 'resmon' }, async ($, e) => {
@@ -402,6 +529,10 @@ export const register: Register = on => {
     if (arg === 'reset') {
       await setCfg($, () => DEFAULTS)
       return { text: 'Resource monitor settings reset.' }
+    }
+    if (arg === 'text') {
+      const cfg = await read($, cfgAtom)
+      return { text: report(last, cfg, await $.clock.now(), cfg.intervalMs, problem) }
     }
     const opened = await $.ui.open({ id: PANE, title: 'Resource monitor' })
     return {
@@ -472,12 +603,17 @@ export const register: Register = on => {
       cells.push(
         <Box key={`slot-${m.id}`} flexShrink={0}>
           <Text size={cfg.size} mono tabular>
-            <Text color={COLORS[m.kind]}>
+            {/* A value or temperature past its warning line turns amber or red (the label does, when the value is hidden). */}
+            <Text color={!valueOf(m) && m.level ? LEVEL_COLOR[m.level] : COLORS[m.kind]}>
               {m.label}
             </Text>
-            {valueOf(m) ? ` ${valueOf(m)}` : ''}
+            {valueOf(m) ? m.level ? <Text color={LEVEL_COLOR[m.level]}>{` ${valueOf(m)}`}</Text> : ` ${valueOf(m)}` : ''}
             {plan.max && m.max ? <Text dimColor>{m.max}</Text> : null}
-            {plan.temp && m.temp ? <Text dimColor> {m.temp}</Text> : null}
+            {plan.temp && m.temp
+              ? m.tempLevel
+                ? <Text color={LEVEL_COLOR[m.tempLevel]}> {m.temp}</Text>
+                : <Text dimColor> {m.temp}</Text>
+              : null}
             {plan.graph ? <Text color={COLORS[m.kind]}> {spark(m.hist, plan.graph)}</Text> : null}
           </Text>
         </Box>,
@@ -619,6 +755,44 @@ export const register: Register = on => {
               />
             ))}
           </Box>
+        </Box>
+        <Box flexDirection="column">
+          <Text bold>Warnings</Text>
+          <Button
+            key="warn"
+            plain
+            label={`${box(cfg.warn)} Colour figures amber, then red, near their limits`}
+            onPress={() => setCfg($, c => ({ ...c, warn: !c.warn }))}
+          />
+          <Box flexDirection="row" columnGap={1}>
+            <Text>RAM, swap, VRAM red at:</Text>
+            {[80, 85, 90, 95].map(v => (
+              <Button
+                key={`memwarn-${v}`}
+                plain
+                label={`${cfg.memWarn === v ? '(•)' : '( )'} ${v}%`}
+                onPress={() => setCfg($, c => ({ ...c, memWarn: v }))}
+              />
+            ))}
+          </Box>
+          <Box flexDirection="row" columnGap={1}>
+            <Text>Disk space red at:</Text>
+            {[85, 90, 95].map(v => (
+              <Button
+                key={`diskwarn-${v}`}
+                plain
+                label={`${cfg.diskWarn === v ? '(•)' : '( )'} ${v}%`}
+                onPress={() => setCfg($, c => ({ ...c, diskWarn: v }))}
+              />
+            ))}
+          </Box>
+          <Text dimColor>Amber from 10 points below (5 for disks). CPU and GPU: amber at 80 °C, red at 90 °C.</Text>
+          <Button
+            key="tell"
+            plain
+            label={`${box(cfg.tellClaude)} Tell Claude when a warning starts or clears`}
+            onPress={() => setCfg($, c => ({ ...c, tellClaude: !c.tellClaude }))}
+          />
         </Box>
         <Box flexDirection="column">
           <Text bold>Refresh every</Text>

@@ -28,6 +28,14 @@ export type ResmonConfig = {
   solid: boolean
   /** Where the bar is drawn: the row under the model row, or floating above the message box. */
   placement: 'below' | 'float'
+  /** Colour figures amber, then red, near their limits. */
+  warn: boolean
+  /** RAM, swap and VRAM turn red at this % in use (amber from 10 points below). */
+  memWarn: number
+  /** Disk filesystem space turns red at this % used (amber from 5 points below). */
+  diskWarn: number
+  /** Add a note beside the next prompt when a warning starts or clears. */
+  tellClaude: boolean
 }
 
 export type ResmonMetric = {
@@ -39,6 +47,10 @@ export type ResmonMetric = {
   temp: string
   /** Disks only: filesystem space used and total, formatted. */
   space?: { used: string; total: string }
+  /** Warning level of the value (RAM, swap, VRAM, disk space), when past its amber line. */
+  level?: 'warn' | 'danger'
+  /** Warning level of the temperature. */
+  tempLevel?: 'warn' | 'danger'
   /** Recent load, each sample 0..1. */
   hist: number[]
 }
