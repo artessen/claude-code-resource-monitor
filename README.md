@@ -2,9 +2,9 @@
 
 `resmon` is a Claude Code mod that keeps a compact, single-line system monitor just above the prompt, so you can watch CPU, memory, GPU, disk and network load while Claude works, without leaving the session. It is inspired by the VS Code extension [vscode-resource-monitor](https://github.com/chneau/vscode-resource-monitor) and by the GNOME Resources app.
 
-```
-CPU   8% 33°C ▁▂▁▃ │ RAM 12.5G ▂▂▂▂ │ SWAP  4.0G ▁▁▁▁ │ GPU   0% 23°C ▁▁▂▁ │ VRAM  0.5G ▁▁▁▁ │ nvme0n1 156G/983G R   0 W129K ▁▃▁▁ │ wifi ↓  3K ↑740B ▁▇▁▁   ⚙
-```
+![The resmon band above the Claude Code prompt](docs/band.png)
+
+*The band in the Claude desktop app, with disks and network switched off, capacities on and graphs off.*
 
 ## What it shows
 
@@ -51,19 +51,68 @@ In the Claude desktop app, where `/plugin` does not run: click **+** next to the
 
 ## Use and configure
 
-The band appears above the prompt as soon as the mod loads. Click **⚙** at its right end, or type `/resmon`, to open the settings pane:
+The band appears above the prompt as soon as the mod loads. Click **⚙** at its right end, or type `/resmon`, to open the settings pane beside the chat. Every change applies at once and is kept across sessions.
 
-- **Order**: move any entry up or down with ↑ ↓. When the line is too narrow, entries are left out from the end of this order and counted as `+N`, so the ones you put first stay visible.
-- **Resources**: switch whole families on or off (CPU, Memory, Swap, GPU, GPU memory, Disks, Network).
-- **Devices**: hide individual disks or network interfaces.
-- **Show**: current value, capacity / max, temperature, sparkline.
-- **Disks**: space (off, used, used / total) and read / write rates, independently.
-- **Text size** (small, medium, normal; the desktop app only, terminals have one size) and **Separator** (`│`, `·`, `|` or none).
-- **Refresh every** 1, 2 or 5 s, and **Graph length** of 4, 6, 10 or 20 samples.
+<img src="docs/settings.png" alt="The resmon settings pane" width="420">
 
-Settings are kept across sessions. Quick commands: `/resmon off` hides every entry, `/resmon on` shows them again, `/resmon reset` restores the defaults.
+### Order
 
-When the line does not fit, the band gives up detail before it gives up entries: graphs shrink to 6 and then 4 samples, then capacities, temperatures and finally graphs are dropped, and only then are whole entries left out.
+Each entry has ↑ and ↓ buttons that move it one place left or right on the band. The order also sets priority: when the line is too narrow for everything, entries are left out from the end of this order and counted in a dim `+N`, so put the ones you care about most at the top. A device seen for the first time (say, `eth` when you plug in a cable) is added at the end.
+
+### Resources
+
+Switches for whole families of entries: **CPU**, **Memory** (`RAM`), **Swap**, **GPU** (utilisation and temperature), **GPU memory** (`VRAM`), **Disks** and **Network**. A family switched off hides all its entries, whatever the Devices section says. All are on by default.
+
+### Devices
+
+One switch per disk (`disk nvme0n1`, `disk sda`, …) and per connected network interface (`net wlp38s0`), to hide a single device while keeping the rest of its family, for example an archive drive that is idle most of the time. These switches take effect only while the family is on under Resources.
+
+### Show
+
+What each entry prints after its label. All apply to every entry that has the field.
+
+| Option | Adds | Default |
+| --- | --- | --- |
+| Current value | the live figure: CPU and GPU load in %, RAM, swap and VRAM in use, network rates | on |
+| Capacity / max | the total after a slash: `/60.7G` for RAM, `/48.0G` for swap, `/12G` for VRAM, link speed (`/1000Mb`) for a wired network | off |
+| Temperature | CPU and GPU temperature in °C | on |
+| Sparkline | a small graph of recent samples in the entry's colour | on |
+
+### Disks
+
+Two independent settings for disk entries:
+
+- **Space**: *off*, *used* (`156G`), or *used / total* (`156G/983G`). The figure is the sum over the disk's mounted filesystems, refreshed every 30 s; space on unmounted partitions is not counted. Default: off.
+- **Read / write rates**: `R` and `W` in bytes per second. Default: on. The disk's sparkline always shows read + write activity.
+
+### Text size
+
+*Small*, *medium* or *normal* text for the band. Applies to the desktop app only, terminals have a single size. Default: small.
+
+### Separator
+
+The mark between entries: `│`, `·`, `|`, or none (two spaces). Default: `│`.
+
+### Refresh every
+
+How often the values are sampled: 1, 2 or 5 seconds. Default: 2 s. Each sample reads `/proc` and `/sys` and runs `nvidia-smi` once, so 1 s costs slightly more CPU.
+
+### Graph length
+
+How many samples each sparkline holds: 4, 6, 10 or 20, i.e. 8 s to 40 s of history at the default 2 s refresh. Default: 10.
+
+### Commands
+
+| Command | Does |
+| --- | --- |
+| `/resmon` | opens the settings pane (same as ⚙) |
+| `/resmon off` | switches every family off, hiding the band |
+| `/resmon on` | switches every family back on |
+| `/resmon reset` | restores all defaults, including the order |
+
+### When the line is too long
+
+The band gives up detail before it gives up entries, in this order: graphs shrink to 6 and then 4 samples, then capacities, temperatures and finally graphs are dropped, and only then are whole entries left out from the end of the order.
 
 ## Limitations
 
